@@ -1,4 +1,5 @@
 import json
+import hashlib
 import os
 import unittest
 from unittest import mock
@@ -226,6 +227,63 @@ class FakeGLaDOS:
 
     def get_points(self):
         self.refresh_calls += 1
+
+
+class CheckinChallengeTests(unittest.TestCase):
+    @mock.patch('checkin.time.sleep')
+    @mock.patch('checkin.time.monotonic', side_effect=[100.0, 102.8])
+    def test_checkin_posts_challenge_proof_to_issuing_domain(self, monotonic, sleep):
+        client = checkin.GLaDOS('gld:sess=test; gld:sess.sig=test')
+        client.domain = 'https://glados.rocks'
+        final_response = {'code': 0, 'message': 'Checkin! Got 20 Points'}
+
+        with mock.patch.object(
+            client,
+            'req',
+            side_effect=[{'code': 0, 'nonce': 'fresh-nonce', 'ttl': 300000}, final_response],
+        ) as request:
+            result = client.checkin()
+
+        self.assertEqual(result, final_response)
+        self.assertEqual(request.call_args_list[0].args, ('GET', '/api/user/checkin/challenge'))
+        self.assertEqual(request.call_args_list[1].args[0:2], ('POST', '/api/user/checkin'))
+        self.assertEqual(
+            request.call_args_list[1].args[2],
+            {
+                'token': 'glados.rocks',
+                'nonce': 'fresh-nonce',
+                'proof': hashlib.sha256(
+                    b'fresh-nonce.glados-observe-v1'
+                ).hexdigest(),
+            },
+        )
+        self.assertEqual(request.call_args_list[1].kwargs['domains'], ('https://glados.rocks',))
+        sleep.assert_called_once_with(checkin.CHECKIN_CHALLENGE_DELAY)
+
+    @mock.patch('checkin.time.sleep')
+    def test_invalid_challenge_is_not_submitted(self, sleep):
+        client = checkin.GLaDOS('gld:sess=test; gld:sess.sig=test')
+        client.req = mock.Mock(return_value={'code': 1, 'message': 'denied'})
+
+        result = client.checkin()
+
+        self.assertEqual(result['reason'], 'checkin-challenge-unavailable')
+        client.req.assert_called_once_with('GET', '/api/user/checkin/challenge')
+        sleep.assert_not_called()
+
+    @mock.patch('checkin.time.sleep')
+    @mock.patch('checkin.time.monotonic', side_effect=[100.0, 101.0])
+    def test_short_ttl_is_rejected_before_submission(self, monotonic, sleep):
+        client = checkin.GLaDOS('gld:sess=test; gld:sess.sig=test')
+        client.req = mock.Mock(
+            return_value={'code': 0, 'nonce': 'fresh-nonce', 'ttl': 2500}
+        )
+
+        result = client.checkin()
+
+        self.assertEqual(result['reason'], 'checkin-challenge-unavailable')
+        client.req.assert_called_once_with('GET', '/api/user/checkin/challenge')
+        sleep.assert_not_called()
 
 
 class ExchangePlanTests(unittest.TestCase):
