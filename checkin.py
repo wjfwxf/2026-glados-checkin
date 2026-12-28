@@ -204,6 +204,7 @@ def is_non_retryable_checkin_result(result):
         or 'permission' in message
         or 'unauthorized' in message
         or 'automated check-in detected' in message
+        or 'bot check-in is not allowed' in message
     )
 
 
