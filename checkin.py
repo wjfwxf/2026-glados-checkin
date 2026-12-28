@@ -12,6 +12,7 @@
 - 支持 Cookie-Editor 导出格式
 """
 
+import hashlib
 import html
 import json
 import os
@@ -19,6 +20,7 @@ import re
 import sys
 import time
 from datetime import datetime
+from urllib.parse import urlsplit
 
 import requests
 
@@ -55,6 +57,10 @@ NORMAL_CHECKIN_MESSAGES = (
     "checkin repeats! please try tomorrow",
     "today's observation logged",
 )
+
+# The official console obtains a fresh challenge, waits at least 2.5 seconds,
+# then sends SHA-256(nonce + ".glados-observe-v1") with the check-in request.
+CHECKIN_CHALLENGE_DELAY = 2.7
 
 # 积分兑换计划 (#11)：消耗 points 积分兑换 days 天会员。
 # 通过环境变量 EXCHANGE_PLAN 选择，默认 plan500（500 分兑换 100 天），
@@ -258,9 +264,9 @@ class GLaDOS:
                 "2026-09 新版接口可能返回“没有权限”"
             )
 
-    def req(self, method, path, data=None, form=False):
+    def req(self, method, path, data=None, form=False, domains=None):
         """带自动域名切换的请求；form=True 时以表单提交（兑换接口要求）"""
-        for d in DOMAINS:
+        for d in DOMAINS if domains is None else domains:
             try:
                 url = f"{d}{path}"
                 h = HEADERS.copy()
@@ -332,7 +338,42 @@ class GLaDOS:
 
     def checkin(self):
         """执行签到"""
-        return self.req('POST', '/api/user/checkin', {'token': 'glados.cloud'})
+        challenge = self.req('GET', '/api/user/checkin/challenge')
+        if not isinstance(challenge, dict):
+            return None
+
+        nonce = challenge.get('nonce')
+        ttl = challenge.get('ttl', 300000)
+        if (
+            challenge.get('code') != 0
+            or not isinstance(nonce, str)
+            or not 0 < len(nonce) <= 4096
+            or not isinstance(ttl, (int, float))
+            or ttl <= CHECKIN_CHALLENGE_DELAY * 1000
+        ):
+            return {'request_failed': True, 'reason': 'checkin-challenge-unavailable'}
+
+        # A nonce belongs to the origin which issued it. Pin the submission to
+        # that domain so a failed request cannot be replayed on another host.
+        domain = self.domain
+        received_at = time.monotonic()
+        proof = hashlib.sha256(
+            (nonce + '.glados-observe-v1').encode('utf-8')
+        ).hexdigest()
+        time.sleep(CHECKIN_CHALLENGE_DELAY)
+        if (time.monotonic() - received_at) * 1000 >= ttl:
+            return {'request_failed': True, 'reason': 'checkin-challenge-expired'}
+
+        return self.req(
+            'POST',
+            '/api/user/checkin',
+            {
+                'token': urlsplit(domain).hostname,
+                'nonce': nonce,
+                'proof': proof,
+            },
+            domains=(domain,),
+        )
 
     def exchange(self, plan):
         """兑换会员天数：表单提交 planType (plan100/plan200/plan500)"""
