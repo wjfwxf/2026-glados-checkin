@@ -88,6 +88,21 @@ class CheckinResultTests(unittest.TestCase):
         self.assertEqual(client.calls, 1)
         sleep.assert_not_called()
 
+    @mock.patch('checkin.time.sleep')
+    def test_bot_rejection_does_not_retry(self, sleep):
+        failure = {
+            'code': 4,
+            'message': 'Bot check-in is not allowed.',
+        }
+        client = FakeClient([failure])
+
+        result, success = checkin.checkin_with_retry(client, attempts=3)
+
+        self.assertFalse(success)
+        self.assertEqual(result, failure)
+        self.assertEqual(client.calls, 1)
+        sleep.assert_not_called()
+
 
 class BrowserHeaderTests(unittest.TestCase):
     def test_custom_chrome_user_agent_builds_matching_client_hints(self):
